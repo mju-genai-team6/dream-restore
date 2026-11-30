@@ -131,3 +131,14 @@ class SceneSplitResult(BaseModel):
     @classmethod
     def _scenes_in_order(cls, v: list[Scene]) -> list[Scene]:
         return _check_order(v, "장면")
+
+
+class SceneRevision(BaseModel):
+    """revise_scene(...)의 결과: 사용자 수정 문장을 반영한 장면 하나 (C의 POST /scenes/{id}/revisions)."""
+
+    changed: bool = Field(description="장면을 고치라는 문장이 아니면 false (예: '오늘 날씨 어때?')")
+    summary_ko: str = Field(min_length=1, max_length=300, description="수정한 한국어 요약. changed=false면 원래 값")
+    image_prompt_en: str = Field(
+        min_length=1, max_length=1000, description="수정한 영어 프롬프트. changed=false면 원래 값"
+    )
+    element_names: list[str] = Field(default_factory=list, description="수정 후 장면에 나오는 요소 name (목록 안만)")

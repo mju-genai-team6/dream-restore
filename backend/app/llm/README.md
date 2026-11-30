@@ -13,6 +13,7 @@ STT, 요소 추출, 되묻기 질문, 장면 분할, 이미지 프롬프트, 수
 | `extract_and_ask(text) -> ExtractionResult` | `interview.py` | 완료 | 요소 추출 + 질문 5~7개 한 번에 |
 | `reextract(text, answers) -> ReextractionResult` | `interview.py` | 완료 | 인터뷰 직후 재추출 |
 | `split_scenes(text, answers, elements) -> SceneSplitResult` | `scenes.py` | 완료 | 장면 3~5개, 한국어 요약 + 영어 프롬프트 + 인물 외형 |
+| `revise_scene(scene, instruction, elements) -> SceneRevision` | `revision.py` | 완료 (선택 기능) | 자연어 장면 수정. `from app.llm import revise_scene`로 C의 `revision_bridge`가 가져감 |
 
 `split_scenes` 사용 예 (generate_scenes 작업 함수에서):
 
@@ -22,6 +23,13 @@ create_scenes(db, dream_id, result.model_dump()["scenes"])
 # result.characters: 인물별 영어 외형. generate_image payload의 characters에
 #   {"name": c.name_en, "appearance": c.appearance_en} 로 넣으면 됩니다 (장면의 element_names에 있는 인물만)
 ```
+
+`revise_scene` 동작 (C의 `POST /scenes/{id}/revisions`, `SCENE_REVISION_ENABLED=true`일 때만 호출):
+
+- 수정 요청이 아닌 문장("오늘 날씨 어때?", "안녕하세요", "ㅋㅋㅋ")이면 `changed=False`이고 나머지 값은 원래 장면 그대로입니다.
+- "~것 같아", "아마 ~였나?"처럼 확실하지 않게 말해도 장면 내용이면 수정 요청으로 봅니다.
+- 새 대상("바다가 아니라 호수였어"의 호수)은 요소로 추가하지 않고 `summary_ko`, `image_prompt_en`에만 씁니다. 바뀐 원래 요소(바다)는 `element_names`에서 빠집니다. 목록 밖 이름은 걸러 내고 경고 로그를 남깁니다.
+- 인물 옷차림을 바꾸는 수정("할머니가 빨간 코트를 입고 있었어")은 그 장면의 `image_prompt_en`에만 들어갑니다. 저장된 인물 외형(characters)은 바뀌지 않습니다.
 
 - `image_prompt_en`에는 장면 내용만 들어갑니다. 화풍은 E2(`worker/image_gen/prompt.py`)가 붙이고, 확신도는 E1 블러로 표현합니다.
 
