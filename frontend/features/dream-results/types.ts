@@ -4,6 +4,7 @@ export type JobStatus = "queued" | "running" | "succeeded" | "failed";
 export type ResultJob = {
   job_id: number;
   dream_id: number | null;
+  target_id?: number | null;
   type: "generate_scenes" | "generate_image" | "render_video" | "generate_narration" | "revise_scene";
   status: JobStatus;
   stage: string | null;
@@ -28,6 +29,7 @@ export type SceneVersion = {
 
 export type Scene = {
   id: string;
+  currentVersionId?: number;
   artwork: ArtworkKind;
   imageUrl?: string | null;
   imageStatus: JobStatus;

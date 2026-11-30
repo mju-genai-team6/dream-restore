@@ -100,6 +100,10 @@
 .versionSelect select { border: 1px solid #e5e3f0; background: #fff; padding: 9px; border-radius: 7px; color: #747992; font-size: 11px; min-width: 0; }
 .editForm { display: grid; gap: 17px; }
 .editForm .helper { margin: -10px 0 0; }
+.revisionPreview { border: 1px solid #eeeef5; border-radius: 10px; overflow: hidden; }
+.revisionPreview .detailImage { margin-top: 0; border-radius: 0; }
+.revisionPreviewText { padding: 12px; }
+.revisionPreviewText h3 { margin: 5px 0; font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; }
 .field { display: grid; gap: 8px; font-size: 11px; font-weight: 600; color: #646c86; }
 .field input, .field textarea { border: 1px solid #e2dfef; background: #fcfcff; border-radius: 8px; padding: 10px 11px; color: #535c74; font-size: 12px; font-weight: 400; width: 100%; min-width: 0; }
 .field textarea { resize: vertical; min-height: 112px; line-height: 1.8; }
