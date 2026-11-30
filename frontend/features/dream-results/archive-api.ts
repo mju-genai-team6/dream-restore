@@ -20,6 +20,7 @@ type SceneListResponse = {
     summary_ko: string;
     image_url: string | null;
     version_no: number;
+    current_version_id?: number | null;
     status: JobStatus;
     active_job: ResultJob | null;
     confidence_level: Confidence | null;
@@ -28,14 +29,14 @@ type SceneListResponse = {
 };
 
 export class ArchiveApiError extends Error {
-  constructor(message: string, public status: number, public code?: string) { super(message); }
+  constructor(message: string, public status: number, public code?: string, public detail?: Record<string, unknown>) { super(message); }
 }
 
-async function readJson<T>(baseUrl: string, path: string, signal: AbortSignal, body?: unknown): Promise<T> {
+async function readJson<T>(baseUrl: string, path: string, signal: AbortSignal, body?: unknown, timeoutMs = 20_000): Promise<T> {
   let response: Response;
   try {
     response = await fetch(`${baseUrl}${path}`, {
-      signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
       cache: "no-store",
       ...(body === undefined ? {} : {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
@@ -48,7 +49,8 @@ async function readJson<T>(baseUrl: string, path: string, signal: AbortSignal, b
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     const message = body?.error?.message;
-    throw new ArchiveApiError(typeof message === "string" && message ? message : `서버 응답 오류 (${response.status})`, response.status, body?.error?.code);
+    throw new ArchiveApiError(typeof message === "string" && message ? message : `서버 응답 오류 (${response.status})`,
+      response.status, body?.error?.code, body?.error?.detail);
   }
   return response.json();
 }
@@ -99,6 +101,7 @@ export async function listArchiveScenes(baseUrl: string, dream: Dream, signal: A
   const { scenes } = await readJson<SceneListResponse>(baseUrl, `/dreams/${encodeURIComponent(dream.id)}/scenes`, signal);
   return [...scenes].sort((a, b) => a.order - b.order).map((scene) => ({
     id: String(scene.scene_id),
+    currentVersionId: versionId(scene.current_version_id),
     artwork: "school",
     imageUrl: mediaUrl(baseUrl, scene.image_url),
     imageStatus: scene.status,
@@ -117,6 +120,10 @@ export async function listArchiveScenes(baseUrl: string, dream: Dream, signal: A
       })),
     }],
   }));
+}
+
+function versionId(id: number | null | undefined) {
+  return typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? id : undefined;
 }
 
 export async function getArchiveDream(baseUrl: string, id: string, signal: AbortSignal): Promise<Dream> {
@@ -169,4 +176,55 @@ export function requestArchiveScenes(baseUrl: string, id: string, signal: AbortS
 
 export function requestArchiveVideo(baseUrl: string, id: string, signal: AbortSignal) {
   return readJson<{ render_id: number; job_id: number }>(baseUrl, `/dreams/${encodeURIComponent(id)}/renders`, signal, {});
+}
+
+export type SceneRevisionRequest = { sceneId: string; versionId: number; jobId: string };
+
+function verifyRevisionJob(job: ResultJob, dreamId: string, targetVersionId: number) {
+  if (!versionId(job?.job_id) || String(job.dream_id) !== dreamId ||
+      job.type !== "generate_image" || job.target_id !== targetVersionId) {
+    throw new Error("수정한 장면의 이미지 작업을 확인하지 못했어요.");
+  }
+}
+
+export async function requestSceneRevision(baseUrl: string, dreamId: string, sceneId: string,
+  baseVersionId: number, instruction: string, signal: AbortSignal): Promise<SceneRevisionRequest> {
+  const result = await readJson<{ scene_version_id: number; job: ResultJob }>(
+    baseUrl, `/scenes/${encodeURIComponent(sceneId)}/revisions`, signal,
+    { instruction: instruction.trim(), base_version_id: baseVersionId },
+    // 서버가 문장을 해석한 뒤에야 작업 번호를 반환합니다.
+    60_000,
+  );
+  if (!versionId(result.scene_version_id) || result.scene_version_id === baseVersionId) {
+    throw new Error("새 장면 버전을 확인하지 못했어요.");
+  }
+  verifyRevisionJob(result.job, dreamId, result.scene_version_id);
+  return { sceneId, versionId: result.scene_version_id, jobId: String(result.job.job_id) };
+}
+
+export async function getSceneRevisionJob(baseUrl: string, dreamId: string, revision: SceneRevisionRequest, signal: AbortSignal) {
+  const job = await getArchiveJob(baseUrl, revision.jobId, dreamId, signal);
+  verifyRevisionJob(job, dreamId, revision.versionId);
+  return job;
+}
+
+export function sceneRevisionError(error: unknown) {
+  if (error instanceof ArchiveApiError) {
+    if (error.status === 409 && error.code === "VERSION_CONFLICT") {
+      return { message: "다른 곳에서 장면이 변경됐어요. 최신 장면을 확인한 뒤 다시 요청해 주세요.", refresh: true };
+    }
+    if (error.status === 400 && error.code === "VALIDATION_ERROR" && error.detail?.reason === "not_a_revision") {
+      return { message: "장면을 어떻게 바꿀지 다시 말해 주세요.", refresh: false };
+    }
+    if (error.status === 409 && error.code === "INVALID_STATE") {
+      return { message: error.message, refresh: false };
+    }
+    if (error.status === 504) {
+      return { message: "수정 문장을 해석하는 데 시간이 오래 걸렸어요. 잠시 후 다시 시도해 주세요.", refresh: false };
+    }
+    if (error.status === 502 || error.status === 400 || error.status === 404) {
+      return { message: "장면 수정 요청을 처리하지 못했어요. 내용을 확인한 뒤 다시 시도해 주세요.", refresh: false };
+    }
+  }
+  return { message: "수정 요청이 접수됐는지 확인하지 못했어요. 잠시 후 장면을 다시 확인해 주세요.", refresh: true };
 }

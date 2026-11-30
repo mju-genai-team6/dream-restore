@@ -30,13 +30,17 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 test("장면은 서버 상태·실제 요소 ID·확신도·작업과 캐시 버전을 보존한다", async (t) => {
   t.mock.method(globalThis, "fetch", async () => response({ scenes: [
     { scene_id: 20, order: 2, summary_ko: "바다", image_url: "/storage/two.png?v=7", version_no: 3,
-      status: "failed", active_job: null, confidence_level: "low", elements: [{ element_id: 91, type: "place", name: "바다", confidence: "low" }] },
+      current_version_id: 97, status: "failed", active_job: null, confidence_level: "low",
+      elements: [{ element_id: 91, type: "place", name: "바다", confidence: "low" }] },
     { scene_id: 10, order: 1, summary_ko: "학교", image_url: null, version_no: 1,
       status: "running", active_job: { job_id: 88, status: "running" }, confidence_level: null, elements: [] },
   ] }));
   const scenes = await api.listArchiveScenes("http://localhost:8000", { id: "8", recordedAt: "2026-11-21" }, signal());
   assert.deepEqual(scenes.map((scene) => scene.id), ["10", "20"]);
   assert.equal(scenes[0].activeJob.job_id, 88);
+  assert.equal(scenes[0].currentVersionId, undefined);
+  assert.equal(scenes[1].currentVersionId, 97);
+  assert.equal(scenes[1].versions[0].version, 3);
   assert.equal(scenes[1].imageStatus, "failed"); // 주소가 있어도 성공으로 추정하지 않는다.
   assert.equal(scenes[1].confidenceLevel, "low");
   assert.equal(scenes[1].versions[0].elements[0].id, "91");
@@ -88,6 +92,43 @@ test("이미지 재시도·장면 재시도·영상 생성은 올바른 꿈에 P
     ["http://localhost:8000/dreams/8/jobs", "POST", { type: "generate_scenes" }],
     ["http://localhost:8000/dreams/8/renders", "POST", {}],
   ]);
+});
+
+test("장면 수정은 표시 번호와 별개인 기준 버전 ID를 보내고 해당 이미지 작업을 조회한다", async (t) => {
+  const calls = [];
+  const job = { job_id: 42, dream_id: 8, target_id: 105, type: "generate_image", status: "queued" };
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push([url, init.method ?? "GET", init.body ? JSON.parse(init.body) : null]);
+    return init.method === "POST" ? response({ scene_version_id: 105, job }, 202) : response({ ...job, status: "succeeded" });
+  });
+  const accepted = await api.requestSceneRevision("http://localhost:8000", "8", "20", 97, "  바다가 아니라 호수였어.  ", signal());
+  assert.deepEqual(accepted, { sceneId: "20", versionId: 105, jobId: "42" });
+  assert.equal((await api.getSceneRevisionJob("http://localhost:8000", "8", accepted, signal())).status, "succeeded");
+  assert.deepEqual(calls, [
+    ["http://localhost:8000/scenes/20/revisions", "POST", { instruction: "바다가 아니라 호수였어.", base_version_id: 97 }],
+    ["http://localhost:8000/jobs/42", "GET", null],
+  ]);
+});
+
+test("다른 버전이나 꿈의 작업은 장면 수정 완료로 처리하지 않는다", async (t) => {
+  const job = { job_id: 42, dream_id: 8, target_id: 106, type: "generate_image", status: "succeeded" };
+  const mock = t.mock.method(globalThis, "fetch", async () => response({ scene_version_id: 105, job }, 202));
+  await assert.rejects(api.requestSceneRevision("http://localhost:8000", "8", "20", 97, "호수였어.", signal()), /이미지 작업을 확인하지/);
+  mock.mock.mockImplementation(async () => response(job));
+  await assert.rejects(api.getSceneRevisionJob("http://localhost:8000", "8", { sceneId: "20", versionId: 105, jobId: "42" }, signal()), /이미지 작업을 확인하지/);
+  await assert.rejects(api.getSceneRevisionJob("http://localhost:8000", "9", { sceneId: "20", versionId: 106, jobId: "42" }, signal()), /이 꿈에 해당하는/);
+});
+
+test("서버의 수정 오류에서 버전 충돌, 수정이 아닌 문장, 기능 비활성을 구분한다", async (t) => {
+  const mock = t.mock.method(globalThis, "fetch", async () => response(
+    { error: { code: "VERSION_CONFLICT", detail: { current_version_id: 105 } } }, 409,
+  ));
+  const request = () => api.requestSceneRevision("http://localhost:8000", "8", "20", 97, "호수였어.", signal());
+  await assert.rejects(request(), (err) => api.sceneRevisionError(err).refresh && /최신 장면/.test(api.sceneRevisionError(err).message));
+  mock.mock.mockImplementation(async () => response({ error: { code: "VALIDATION_ERROR", detail: { reason: "not_a_revision" } } }, 400));
+  await assert.rejects(request(), (err) => !api.sceneRevisionError(err).refresh && /어떻게 바꿀지/.test(api.sceneRevisionError(err).message));
+  mock.mock.mockImplementation(async () => response({ error: { code: "INVALID_STATE", message: "장면 수정 기능을 아직 사용할 수 없습니다." } }, 409));
+  await assert.rejects(request(), (err) => !api.sceneRevisionError(err).refresh && /아직 사용할 수 없습니다/.test(api.sceneRevisionError(err).message));
 });
 
 test("진행 중 요청은 겹치지 않고 모든 장면 완료 후 자동 조회를 멈춘다", async (t) => {
