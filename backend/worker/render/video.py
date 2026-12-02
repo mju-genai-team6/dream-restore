@@ -2,7 +2,7 @@
 
 규칙 (계획서 3.3, 3.4, 3.5):
 - 후처리가 끝난 장면 이미지를 순서대로 연결하여 슬라이드 영상을 생성한다.
-- 정지 이미지에 천천히 확대·이동하는 Ken Burns 효과(`zoompan`)를 적용하고,
+- 정지 이미지에 천천히 확대·이동하는 Ken Burns 효과(`perspective`, 소수점 보간)를 적용하고,
   장면 사이에는 부드러운 전환(`xfade`)을 넣는다.
 - 이미지 비율이 영상 규격(기본 1280×720)과 다르면 여백(`pad`)을 추가해 주요 내용이 잘리지 않도록 한다.
 - 기본 출력 규격: 1280×720, 30fps, MP4(H.264 / yuv420p).
@@ -299,35 +299,33 @@ def _build_ken_burns_expr(
     scene_index: int,
     frames: int,
     max_zoom: float,
-) -> tuple[str, str, str]:
-    """장면 인덱스에 따라 자연스러운 Ken Burns 확대·이동 수식을 생성한다.
+) -> str:
+    """장면 인덱스에 따라 Ken Burns 확대·이동을 `perspective` 필터 인자로 만든다.
 
-    모든 수식은 1.0 <= zoom <= max_zoom 범위 안에서만 동작하며,
-    가장자리가 노출되거나 주요 인물이 과도하게 잘리지 않는다.
+    zoompan은 매 프레임 자르는 위치·크기를 정수 픽셀로 반올림해 화면이 떨린다.
+    perspective는 원본에서 볼 사각형(왼쪽 L, 위 T, 크기 W/z x H/z)을 소수점 그대로 보간한다.
+    모든 수식은 1.0 <= zoom <= max_zoom 범위 안에서만 동작한다.
     """
     safe_frames = max(frames, 2)
     zoom_span = max(0.0, max_zoom - 1.0)
-    step = round(zoom_span / safe_frames, 6)
+    t = f"(min(on,{safe_frames - 1})/{safe_frames - 1})"  # 0 -> 1
 
     mode = scene_index % 3
     if mode == 0:
-        # 중심부 완만한 확대 (Zoom-in)
-        z_expr = f"min(zoom+{step:.6f},{max_zoom:.4f})"
-        x_expr = "iw/2-(iw/zoom/2)"
-        y_expr = "ih/2-(ih/zoom/2)"
+        z = f"(1+{zoom_span:.4f}*{t})"  # 중심부 완만한 확대
+        left = f"(W-W/{z})/2"
     elif mode == 1:
-        # 완만한 축소 (Zoom-out: max_zoom -> 1.0)
-        z_expr = f"if(eq(on,1),{max_zoom:.4f},max(zoom-{step:.6f},1.0))"
-        x_expr = "iw/2-(iw/zoom/2)"
-        y_expr = "ih/2-(ih/zoom/2)"
+        z = f"({max_zoom:.4f}-{zoom_span:.4f}*{t})"  # 완만한 축소
+        left = f"(W-W/{z})/2"
     else:
-        # 완만한 수평 패닝 + 미세 확대
-        mid_zoom = round(1.0 + zoom_span * 0.65, 4)
-        z_expr = f"{mid_zoom:.4f}"
-        x_expr = f"(iw-iw/zoom)*(0.35+0.30*on/{safe_frames})"
-        y_expr = "ih/2-(ih/zoom/2)"
-
-    return z_expr, x_expr, y_expr
+        z = f"{1.0 + zoom_span * 0.65:.4f}"  # 수평 패닝 + 미세 확대
+        left = f"(W-W/{z})*(0.35+0.30*{t})"
+    top = f"(H-H/{z})/2"
+    right, bottom = f"({left}+W/{z})", f"({top}+H/{z})"
+    return (
+        f"perspective=x0='{left}':y0='{top}':x1='{right}':y1='{top}':"
+        f"x2='{left}':y2='{bottom}':x3='{right}':y3='{bottom}':interpolation=cubic:eval=frame"
+    )
 
 
 def _build_filter_complex(
@@ -349,14 +347,15 @@ def _build_filter_complex(
 
     for idx, dur in enumerate(scene_durations):
         frames = max(2, round(dur * fps))
-        z_expr, x_expr, y_expr = _build_ken_burns_expr(idx, frames, settings.max_zoom)
+        ken_burns = _build_ken_burns_expr(idx, frames, settings.max_zoom)
         chain = (
             f"[{idx}:v]"
             f"scale={super_w}:{super_h}:force_original_aspect_ratio=decrease,"
             f"pad={super_w}:{super_h}:(ow-iw)/2:(oh-ih)/2:color=black,"
             f"setsar=1,"
-            f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':"
-            f"d={frames}:s={w}x{h}:fps={fps},"
+            f"loop=loop={frames - 1}:size=1:start=0,setpts=N/{fps}/TB,"  # 정지 이미지 1장 -> 장면 길이만큼 프레임
+            f"{ken_burns},"
+            f"scale={w}:{h}:flags=lanczos,"
             f"trim=duration={dur:.3f},setpts=PTS-STARTPTS,"
             f"format=yuv420p,settb=AVTB,fps={fps}"  # FFmpeg 7.x xfade는 고정 프레임레이트 정보가 필요 (Docker apt 버전)
             f"[v{idx}]"
