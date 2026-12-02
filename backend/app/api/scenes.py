@@ -1,7 +1,7 @@
 """장면 목록 (S3), 장면 수정 POST /scenes/{id}/revisions (S4 선택). 사용: B2"""
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, status
+from fastapi import APIRouter, Depends, status
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
@@ -37,7 +37,6 @@ def list_scenes(dream_id: int, db: Annotated[Session, Depends(get_db)]) -> Scene
 def create_revision(
     scene_id: int,
     body: SceneRevisionCreate,
-    background_tasks: BackgroundTasks,
     db: Annotated[Session, Depends(get_db)],
 ) -> SceneRevisionAccepted:
-    return revision_service.create_revision(db, scene_id, body, background_tasks)
+    return revision_service.create_revision(db, scene_id, body)

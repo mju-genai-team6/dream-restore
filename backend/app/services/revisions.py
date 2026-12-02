@@ -4,7 +4,6 @@
 """
 import logging
 
-from fastapi import BackgroundTasks
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -43,9 +42,11 @@ def create_revision(
     db: Session,
     scene_id: int,
     body: SceneRevisionCreate,
-    background_tasks: BackgroundTasks,
 ) -> SceneRevisionAccepted:
-    """수정 결과를 새 버전으로 저장하고 이미지 작업을 등록한다. 실행은 commit 뒤에 예약한다."""
+    """수정 결과를 새 버전으로 저장하고 이미지·나레이션 작업을 등록한다.
+
+    실행은 commit 뒤에 작업마다 enqueue로 시작한다. 장면 생성(save_scenes)의 다음 작업과 같다.
+    """
     revise = revision_bridge.revise_scene
     if not settings.scene_revision_enabled or revise is None:
         raise InvalidState(UNAVAILABLE)
@@ -75,7 +76,11 @@ def create_revision(
             rollback(db)
             raise
     for job_id, payload in queued:
-        runner.schedule(background_tasks, job_id, payload)
+        try:
+            runner.enqueue(job_id, payload)
+        except Exception:
+            # 행은 이미 commit됐다. queued로 남은 작업은 재시작 때 INTERRUPTED가 되어 다시 요청할 수 있다
+            logger.exception("장면 수정 작업 실행 실패 job_id=%s", job_id)
     return SceneRevisionAccepted(scene_version_id=version.id, job=job_summary(image_job))
 
 

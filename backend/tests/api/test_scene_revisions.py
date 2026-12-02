@@ -33,9 +33,14 @@ PROMPT = "A gray lake outside the school window."
 
 @pytest.fixture(autouse=True)
 def revision_off(monkeypatch):
-    """설정과 나레이션은 테스트가 켜기 전까지 꺼 둔다. .env 값이 끼어들지 않게 한다."""
+    """설정과 나레이션은 테스트가 켜기 전까지 꺼 둔다. .env 값이 끼어들지 않게 한다.
+
+    enqueue는 스레드로 나중에 돈다. 이 파일은 장면 생성 테스트처럼 그 자리에서 실행하고,
+    실행을 막거나 기록하는 테스트만 enqueue를 다시 바꾼다.
+    """
     monkeypatch.setattr(settings, "scene_revision_enabled", False)
     monkeypatch.setattr(settings, "narration_enabled", False)
+    monkeypatch.setattr(runner, "enqueue", runner.run_job)
 
 
 def _dream(session_factory: sessionmaker[Session], status: DreamStatus) -> int:
@@ -253,7 +258,7 @@ def test_revision_in_progress_is_409_and_current_version_stays(monkeypatch, sess
     scene = _scene(read_db, dream_id)
     previous_id = scene.current_version_id
     _enable(monkeypatch)
-    monkeypatch.setattr(runner, "schedule", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner, "enqueue", lambda *args, **kwargs: None)
 
     first = _post(scene)
     assert first.status_code == 202
@@ -296,14 +301,14 @@ def test_narration_job_is_created_when_enabled(monkeypatch, session_factory, rea
     dream_id = _dream(session_factory, DreamStatus.IMAGES_READY)
     scene = _scene(read_db, dream_id)
     previous_id = scene.current_version_id
-    scheduled: list[tuple[int, dict]] = []
+    enqueued: list[tuple[int, dict]] = []
 
-    def capture(background_tasks, job_id, payload=None):
-        scheduled.append((job_id, payload or {}))
+    def capture(job_id, payload=None):
+        enqueued.append((job_id, payload or {}))
 
     _enable(monkeypatch)
     monkeypatch.setattr(settings, "narration_enabled", True)
-    monkeypatch.setattr(runner, "schedule", capture)
+    monkeypatch.setattr(runner, "enqueue", capture)
 
     res = _post(scene)
 
@@ -313,7 +318,11 @@ def test_narration_job_is_created_when_enabled(monkeypatch, session_factory, rea
     narration = [
         row for row in rows.jobs(read_db) if row.type == JobType.GENERATE_NARRATION and row.target_id == version_id
     ]
+    image = [payload for _job_id, payload in enqueued if "image_prompt_en" in payload]
+    spoken = [payload for _job_id, payload in enqueued if "text" in payload]
     assert len(narration) == 1
-    assert {payload.get("version_no") for _job_id, payload in scheduled} == {2}
-    assert any(payload.get("scene_id") == scene.id and "text" in payload for _job_id, payload in scheduled)
+    assert len(enqueued) == 2
+    assert len(image) == 1 and len(spoken) == 1
+    assert image[0]["scene_id"] == scene.id and image[0]["version_no"] == 2
+    assert spoken[0]["scene_id"] == scene.id and spoken[0]["version_no"] == 2
     assert read_db.get(Scene, scene.id).current_version_id == previous_id
