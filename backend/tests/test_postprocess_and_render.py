@@ -271,8 +271,8 @@ def test_build_filter_complex_without_ffmpeg_binary(tmp_path: Path):
         settings=settings,
     )
     assert has_audio is True
-    assert "scale=2560:1440:force_original_aspect_ratio=decrease" in filter_str
-    assert "pad=2560:1440" in filter_str
+    assert "scale=1280:720:force_original_aspect_ratio=decrease" in filter_str  # 영상 해상도에서 바로 보간 (2배 확대 불필요)
+    assert "pad=1280:720" in filter_str
     assert "zoompan=" not in filter_str  # 정수 픽셀 반올림으로 떨림
     assert filter_str.count("perspective=") == 3 and "eval=frame" in filter_str
     assert "xfade=transition=fade:duration=0.500:offset=3.500" in filter_str

@@ -52,7 +52,7 @@ class RenderSettings:
     max_zoom: float = 1.08
     narration_padding: float = 0.4
     crf: int = 20
-    preset: str = "medium"
+    preset: str = "veryfast"  # medium 대비 압축 시간 약 절반, 떨림·선명도 차이 거의 없음 (17초 영상 실측)
     duration_tolerance: float = 0.6
 
     def __post_init__(self) -> None:
@@ -338,8 +338,6 @@ def _build_filter_complex(
     """FFmpeg `-filter_complex` 그래프 문자열과 오디오 트랙 포함 여부를 생성한다."""
     w = settings.width
     h = settings.height
-    super_w = w * 2
-    super_h = h * 2
     fps = settings.fps
     t_fade = settings.transition_duration
 
@@ -350,12 +348,11 @@ def _build_filter_complex(
         ken_burns = _build_ken_burns_expr(idx, frames, settings.max_zoom)
         chain = (
             f"[{idx}:v]"
-            f"scale={super_w}:{super_h}:force_original_aspect_ratio=decrease,"
-            f"pad={super_w}:{super_h}:(ow-iw)/2:(oh-ih)/2:color=black,"
+            f"scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,"
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,"
             f"setsar=1,"
             f"loop=loop={frames - 1}:size=1:start=0,setpts=N/{fps}/TB,"  # 정지 이미지 1장 -> 장면 길이만큼 프레임
             f"{ken_burns},"
-            f"scale={w}:{h}:flags=lanczos,"
             f"trim=duration={dur:.3f},setpts=PTS-STARTPTS,"
             f"format=yuv420p,settb=AVTB,fps={fps}"  # FFmpeg 7.x xfade는 고정 프레임레이트 정보가 필요 (Docker apt 버전)
             f"[v{idx}]"
